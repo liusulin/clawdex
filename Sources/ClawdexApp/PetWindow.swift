@@ -10,6 +10,7 @@ import QuartzCore
 final class PetWindow: NSPanel {
     private let spriteLayer = CALayer()
     private var atlasImage: CGImage?
+    private var atlasRows = AnimationConstants.rows
 
     /// Row last requested by the state machine (the "intended" state).
     private var commandedRow: AnimationRow = .idle
@@ -129,6 +130,8 @@ final class PetWindow: NSPanel {
             return
         }
         atlasImage = cg
+        atlasRows = AnimationConstants.atlasRows(width: cg.width, height: cg.height)
+        NSLog("clawdex: showing pet '\(pet.0.id)' (\(cg.width)x\(cg.height), \(AnimationConstants.columns)x\(atlasRows) grid)")
         spriteLayer.contents = cg
         applyFrame()
     }
@@ -186,8 +189,8 @@ final class PetWindow: NSPanel {
 
     private func applyFrame() {
         guard atlasImage != nil else { return }
-        let cw = AnimationConstants.cellWidth / AnimationConstants.atlasWidth   // 1/8
-        let ch = AnimationConstants.cellHeight / AnimationConstants.atlasHeight // 1/9
+        let cw = 1.0 / CGFloat(AnimationConstants.columns)
+        let ch = 1.0 / CGFloat(atlasRows)
         let col = CGFloat(frameIdx)
         let row = CGFloat(displayedRow.rawValue)
         let x = col * cw
