@@ -123,17 +123,20 @@ final class PetWindow: NSPanel {
 
     // MARK: - Pet loading
 
-    func loadPet(_ pet: (PetManifest, URL)) {
+    /// Returns false (and keeps the current pet) if the atlas can't be read.
+    @discardableResult
+    func loadPet(_ pet: (PetManifest, URL)) -> Bool {
         guard let img = NSImage(contentsOf: pet.1),
               let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             NSLog("clawdex: failed to load atlas for \(pet.0.id) at \(pet.1.path)")
-            return
+            return false
         }
         atlasImage = cg
         atlasRows = AnimationConstants.atlasRows(width: cg.width, height: cg.height)
         NSLog("clawdex: showing pet '\(pet.0.id)' (\(cg.width)x\(cg.height), \(AnimationConstants.columns)x\(atlasRows) grid)")
         spriteLayer.contents = cg
         applyFrame()
+        return true
     }
 
     // MARK: - Row control

@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var machine: StateMachine!
 
     private let preferences = DisplayPreferences(defaults: UserDefaults(suiteName: "dev.clawdex.appearance")!)
+    /// Remembers the pet picked with `clawdex select` across daemon restarts.
+    private let petChoice = UserDefaults(suiteName: "dev.clawdex.appearance")!
+    private let selectedPetKey = "selectedPet"
     private let tray = ActivityTray()
     private let sessionIndex = DesktopSessionIndex()
     private var titles: [String: String] = [:]
@@ -102,12 +105,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         refreshTimer?.tolerance = 0.08
 
-        // Pick first available pet. If user prefers a specific one, ClawdexCLI
-        // can send a "select" event over the socket later.
+        // Start with the pet last picked via `clawdex select`; fall back to the
+        // first one found if none was picked or it can no longer be loaded.
         let pets = PetLibrary.discover()
-        if let first = pets.first {
-            window.loadPet(first)
-            NSLog("clawdex: loaded pet '\(first.0.displayName)' from \(first.1.deletingLastPathComponent().path)")
+        let saved = petChoice.string(forKey: selectedPetKey)
+        let candidates = pets.filter { $0.0.id == saved } + pets.filter { $0.0.id != saved }
+        if let pet = candidates.first(where: { window.loadPet($0) }) {
+            NSLog("clawdex: loaded pet '\(pet.0.displayName)' from \(pet.1.deletingLastPathComponent().path)")
+        } else if !pets.isEmpty {
+            NSLog("clawdex: none of the \(pets.count) pets could be loaded")
         } else {
             NSLog("clawdex: no pets found in ~/.codex/pets or ~/.clawdex/pets — install one with `npx petdex install <name>` or use the hatch-pet skill.")
         }
@@ -155,8 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "select":
                     if let id = obj["id"] as? String {
                         let pets = PetLibrary.discover()
-                        if let match = pets.first(where: { $0.0.id == id }) {
-                            self?.window.loadPet(match)
+                        if let self = self, let match = pets.first(where: { $0.0.id == id }),
+                           self.window.loadPet(match) {
+                            self.petChoice.set(id, forKey: self.selectedPetKey)
                         }
                     }
                 default: break
