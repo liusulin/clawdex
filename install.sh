@@ -83,15 +83,13 @@ if command -v jq >/dev/null 2>&1; then
   TMP="$(mktemp)"
   jq --arg hook "$HOOKS_DIR/clawdex-hook" --arg statusline "$HOOKS_DIR/clawdex-statusline" '
     .hooks = (.hooks // {}) |
-    .hooks.SessionStart     = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.UserPromptSubmit = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.PreToolUse       = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.PostToolUse      = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.Notification     = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.Stop             = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.SubagentStop     = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .hooks.PreCompact       = [{ "hooks": [{ "type": "command", "command": $hook }] }] |
-    .statusLine             = { "type": "command", "command": $statusline }
+    reduce ["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse",
+            "PostToolUseFailure","MessageDisplay","Notification","PermissionRequest","Stop","StopFailure",
+            "SubagentStop","PreCompact","SessionEnd"][] as $event (.;
+      if any(.hooks[$event][]?.hooks[]?; .command == $hook) then .
+      else .hooks[$event] = ((.hooks[$event] // []) + [{"hooks":[{"type":"command","command":$hook}]}])
+      end) |
+    .statusLine //= {"type":"command","command":$statusline}
   ' "$SETTINGS" > "$TMP" && mv "$TMP" "$SETTINGS"
   echo "    settings.json updated."
 else

@@ -62,7 +62,11 @@ final class SocketServer {
         var len = socklen_t(MemoryLayout<sockaddr>.size)
         let client = Darwin.accept(fd, &addr, &len)
         guard client >= 0 else { return }
-        queue.async { [weak self] in self?.readLines(client) }
+        // Legacy nc senders can wait for the server to close. Keep one such
+        // sender from holding the accept queue and stalling all later events.
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
+        DispatchQueue.global(qos: .utility).async { [weak self] in self?.readLines(client) }
     }
 
     private func readLines(_ client: Int32) {

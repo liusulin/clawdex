@@ -1,90 +1,86 @@
-#!/bin/sh
-# clawdex-hook — translate Claude Code hook events to clawdex animation rows.
-#
-# Wired into ~/.claude/settings.json under "hooks". Reads the hook payload
-# (JSON) on stdin, picks an animation row, and sends a one-line event to the
-# clawdex daemon's Unix socket. Never blocks: any failure exits 0 silently so
-# Claude Code never waits on the pet.
-#
-# Animation rows are defined by openai/skills hatch-pet (animation-rows.md):
-#   0 idle  1 running-right  2 running-left  3 waving  4 jumping
-#   5 failed  6 waiting  7 running  8 review
+#!/usr/bin/python3
+"""Relay a Claude Code event to the local pet. A missing pet never blocks Claude."""
+import json
+import os
+import socket
+import sys
+import time
+from pathlib import Path
 
-SOCK="${CLAWDEX_SOCK:-$HOME/.clawdex/sock}"
 
-# Read all stdin (Claude Code passes the hook payload as JSON).
-PAYLOAD="$(cat)"
+def compact(value, limit=180):
+    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
-# Tiny JSON field extractor. Avoids a jq dependency — clawdex must work on
-# any user's machine. Pulls a top-level string field by name.
-json_get() {
-  printf '%s' "$PAYLOAD" \
-    | tr -d '\n' \
-    | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | head -n1
-}
 
-# Numeric/boolean field (best-effort — only used for tool_response.success-ish).
-json_get_raw() {
-  printf '%s' "$PAYLOAD" \
-    | tr -d '\n' \
-    | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p' \
-    | head -n1
-}
+def latest_line(value):
+    if not isinstance(value, str):
+        return ""
+    return next((compact(line) for line in reversed(value.splitlines()) if line.strip()), "")
 
-EVENT="$(json_get hook_event_name)"
-TOOL="$(json_get tool_name)"
 
-# State translation — see docs/state-mapping.md for rationale.
-ROW=0
-MODE=transient    # transient: play once, daemon returns to idle. sticky: hold.
-TTL=0             # ms; 0 = use row's natural duration.
+def tool_label(tool, fields):
+    if tool in ("Bash", "PowerShell"):
+        command = compact(fields.get("command"), 140)
+        return "正在运行 " + (command or tool)
+    names = {"Read": "正在读取", "Write": "正在写入", "Edit": "正在编辑",
+             "MultiEdit": "正在编辑", "NotebookEdit": "正在编辑"}
+    if tool in names:
+        path = fields.get("file_path") or fields.get("notebook_path") or ""
+        return (names[tool] + " " + compact(os.path.basename(path))).rstrip()
+    if tool in ("Glob", "Grep"):
+        return ("正在搜索 " + compact(fields.get("pattern"), 80)).rstrip()
+    return "正在调用 " + (compact(tool, 96) or "工具")
 
-case "$EVENT" in
-  SessionStart)
-    ROW=3; MODE=transient ;;                    # waving — hello
-  UserPromptSubmit)
-    ROW=8; MODE=sticky; TTL=2000 ;;             # review — thinking
-  PreToolUse)
-    case "$TOOL" in
-      Bash|Edit|Write|MultiEdit|NotebookEdit)
-        ROW=7; MODE=sticky ;;                   # running — doing work
-      Read|Grep|Glob|WebFetch|WebSearch)
-        ROW=8; MODE=sticky ;;                   # review — searching/reading
-      *)
-        ROW=7; MODE=sticky ;;
-    esac ;;
-  PostToolUse)
-    # Don't fight other state — let UserPromptSubmit's "review" or Stop's
-    # "waving" take over. Send a soft "release sticky" hint.
-    ROW=-1; MODE=release ;;
-  Notification)
-    ROW=6; MODE=sticky ;;                       # waiting — permission prompt
-  Stop|SubagentStop)
-    # Use stop_hook_active to detect agent finishing without error.
-    ROW=3; MODE=transient ;;                    # waving — done (success path)
-  PreCompact)
-    ROW=8; MODE=sticky; TTL=1500 ;;             # review — compacting context
-  *)
-    exit 0 ;;
-esac
 
-# Compose the daemon message. JSON line, easy to debug with `nc -lU`.
-TS="$(date +%s)"
-MSG="{\"event\":\"$EVENT\",\"tool\":\"$TOOL\",\"row\":$ROW,\"mode\":\"$MODE\",\"ttl\":$TTL,\"ts\":$TS}"
+def relay():
+    data = json.load(sys.stdin)
+    event = data.get("hook_event_name")
+    tool = data.get("tool_name", "")
+    read_row = 8 if tool in ("Read", "Glob", "Grep", "WebFetch", "WebSearch") else 7
+    animations = {
+        "SessionStart": (3, "transient", 0), "UserPromptSubmit": (8, "sticky", 2000),
+        "PreToolUse": (read_row, "sticky", 0), "PostToolUse": (-1, "release", 0),
+        "PostToolUseFailure": (5, "transient", 0), "Notification": (6, "sticky", 0),
+        "Stop": (3, "transient", 0), "StopFailure": (5, "transient", 0),
+        "PermissionRequest": (6, "sticky", 0),
+        "SubagentStop": (3, "transient", 0), "PreCompact": (8, "sticky", 1500),
+        "MessageDisplay": (-1, "text", 0), "SessionEnd": (-1, "release", 0),
+    }
+    if event not in animations:
+        return
+    row, mode, ttl = animations[event]
+    stamp = int(time.time())
+    basic = dict(event=event, tool=tool, row=row, mode=mode, ttl=ttl, ts=stamp)
+    message = dict(basic, session=data.get("session_id") or "local",
+                   call=data.get("tool_use_id") or tool)
+    if data.get("cwd"):
+        message["project"] = compact(Path(data["cwd"]).name, 80)
+    session_title = compact(data.get("session_title") or data.get("session_name"), 150)
+    if session_title:
+        message["sessionTitle"] = session_title
+    if event == "PreToolUse":
+        message["label"] = tool_label(tool, data.get("tool_input") or {})
+    elif event == "MessageDisplay":
+        message["text"] = latest_line(data.get("delta"))
+        if not message["text"]:
+            return
+    elif event in ("Stop", "StopFailure"):
+        message["text"] = latest_line(data.get("last_assistant_message"))
+    elif event == "Notification":
+        message["text"] = compact(data.get("message"))
+    folder = Path.home() / ".clawdex"
+    path = os.getenv("CLAWDEX_SOCK", str(folder / "sock"))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(0.2)
+        client.connect(path)
+        client.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode())
+    # Keep the diagnostic trail free of commands and conversation text.
+    if not os.getenv("CLAWDEX_NO_TRAIL") and event != "MessageDisplay" and folder.is_dir():
+        with (folder / "hook-trail.log").open("a") as log:
+            print(time.strftime("%H:%M:%S"), json.dumps(basic, separators=(",", ":")), file=log)
 
-# Best-effort send. If the daemon isn't running, exit silently. Use a short
-# timeout via the OS rather than nc flags (varies between BSD nc and ncat).
-if [ -S "$SOCK" ]; then
-  printf '%s\n' "$MSG" | nc -U "$SOCK" >/dev/null 2>&1 &
-  # Reap in background; never wait. Detach so Claude Code doesn't block.
-  disown 2>/dev/null || true
-fi
 
-# Trail log — first thing to check when "is the pet getting events?" comes up.
-# Toggle off by setting CLAWDEX_NO_TRAIL=1 in your shell env.
-if [ -z "$CLAWDEX_NO_TRAIL" ] && [ -d "$HOME/.clawdex" ]; then
-  printf '%s %s\n' "$(date +%H:%M:%S)" "$MSG" >> "$HOME/.clawdex/hook-trail.log"
-fi
-
-exit 0
+try:
+    relay()
+except (OSError, ValueError, TypeError, AttributeError):
+    pass

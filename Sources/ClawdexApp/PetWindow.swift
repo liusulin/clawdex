@@ -19,13 +19,36 @@ final class PetWindow: NSPanel {
     private var frameTimer: Timer?
 
     private var isDragging = false
+    var onDoubleClick: (() -> Void)?
+    var onBell: ((NSButton) -> Void)?
+    private let bell = NSButton()
+    private var bellExpanded = false
+    private var bellCount = -1
+    private var bellAnchorWidth: CGFloat = 0
+
+    @objc private func showActivity() { onBell?(bell) }
+
+    func setBell(count: Int, expanded: Bool) {
+        guard count != bellCount || expanded != bellExpanded || bellAnchorWidth != frame.width else { return }
+        bellCount = count
+        bellAnchorWidth = frame.width
+        bell.isHidden = count == 0
+        let countLabel = count > 1 ? String(count) : ""
+        if bellExpanded != expanded || bell.image == nil {
+            bell.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "bell.fill",
+                                 accessibilityDescription: nil)
+            bellExpanded = expanded
+        }
+        if bell.title != countLabel { bell.title = countLabel }
+        let width: CGFloat = count > 1 ? max(38, bell.fittingSize.width) : 26
+        bell.frame = NSRect(x: max(0, frame.width - width), y: 0, width: width, height: 24)
+        bell.toolTip = expanded ? "收起会话列表" : "查看会话（" + String(count) + "）"
+        bell.setAccessibilityLabel(bell.toolTip)
+    }
 
     /// On-screen scale. 0.5 → pixel-perfect on Retina (1 source px = 1 native px).
     /// 1.0 → 2× pixel-doubled (still crisp via nearest-neighbor + contentsScale).
-    private let scale: CGFloat
-
-    init(scale: CGFloat = 0.75) {
-        self.scale = scale
+    init(scale: CGFloat) {
         let size = NSSize(width: AnimationConstants.cellWidth * scale,
                           height: AnimationConstants.cellHeight * scale)
         let frame = NSRect(origin: .zero, size: size)
@@ -55,9 +78,18 @@ final class PetWindow: NSPanel {
 
         let host = PetView(frame: frame)
         host.petWindow = self
+        host.toolTip = "双击打开 Claude Code，右键调整大小和显示内容"
         host.wantsLayer = true
         host.layer?.addSublayer(spriteLayer)
         contentView = host
+        bell.bezelStyle = .rounded
+        bell.controlSize = .small
+        bell.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        bell.imagePosition = .imageLeading
+        bell.target = self
+        bell.action = #selector(showActivity)
+        bell.isHidden = true
+        host.addSubview(bell)
 
         spriteLayer.frame = frame
         spriteLayer.magnificationFilter = .nearest    // pixel-art crisp
@@ -73,6 +105,20 @@ final class PetWindow: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    func resizePet(to scale: CGFloat) {
+        let size = NSSize(width: AnimationConstants.cellWidth * scale,
+                          height: AnimationConstants.cellHeight * scale)
+        guard frame.size != size else { return }
+        let visible = screen?.visibleFrame ?? frame
+        let x = max(visible.minX, min(frame.maxX - size.width, visible.maxX - size.width))
+        let y = max(visible.minY, min(frame.minY, visible.maxY - size.height))
+        setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spriteLayer.frame = NSRect(origin: .zero, size: size)
+        CATransaction.commit()
+    }
 
     // MARK: - Pet loading
 
@@ -167,13 +213,20 @@ final class PetView: NSView {
     private var initialMouseLocation: NSPoint?
     private var initialWindowOrigin: NSPoint?
     private var lastMouseLocation: NSPoint?
+    private var wantsOpenOnMouseUp = false
 
     /// Accept clicks even when the pet's window isn't key (it never is —
     /// it's a non-activating panel).
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        wantsOpenOnMouseUp = false
+        if event.modifierFlags.contains(.control), let menu = menu {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
         guard let window = self.window else { return }
+        wantsOpenOnMouseUp = event.clickCount == 2
         initialMouseLocation = NSEvent.mouseLocation
         initialWindowOrigin = window.frame.origin
         lastMouseLocation = NSEvent.mouseLocation
@@ -190,6 +243,7 @@ final class PetView: NSView {
         // Move the window with the cursor.
         let dx = current.x - initialMouse.x
         let dy = current.y - initialMouse.y
+        if hypot(dx, dy) > 3 { wantsOpenOnMouseUp = false }
         window.setFrameOrigin(NSPoint(x: initialOrigin.x + dx, y: initialOrigin.y + dy))
 
         // Tell the pet which direction we're going right now.
@@ -202,5 +256,7 @@ final class PetView: NSView {
         initialWindowOrigin = nil
         lastMouseLocation = nil
         petWindow?.dragEnded()
+        if wantsOpenOnMouseUp { petWindow?.onDoubleClick?() }
+        wantsOpenOnMouseUp = false
     }
 }

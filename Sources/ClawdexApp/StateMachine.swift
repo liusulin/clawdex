@@ -9,13 +9,6 @@ import Foundation
 ///   release fires. Heartbeat absence (>15s) also drops to idle.
 /// - release: clear sticky lock without interrupting an in-flight transient.
 final class StateMachine {
-    struct Event: Decodable {
-        let event: String
-        let row: Int
-        let mode: String
-        let ttl: Int?
-    }
-
     enum Mode: String { case transient, sticky, release, heartbeat }
 
     private let onChange: (AnimationRow) -> Void
@@ -34,32 +27,24 @@ final class StateMachine {
         }
     }
 
-    /// Process one JSON line received on the daemon socket.
-    func ingest(_ line: String) {
-        guard let data = line.data(using: .utf8),
-              let evt = try? JSONDecoder().decode(Event.self, from: data) else { return }
-
-        DispatchQueue.main.async { [weak self] in
-            self?.apply(evt)
-        }
-    }
-
-    private func apply(_ evt: Event) {
+    /// Called on the main queue in the same order as the bubble updates.
+    func apply(_ evt: HookEvent) {
         if evt.event == "heartbeat" {
             lastHeartbeat = Date()
             return
         }
-        guard let mode = Mode(rawValue: evt.mode) else { return }
+        guard let raw = evt.mode, let mode = Mode(rawValue: raw) else { return }
+        lastHeartbeat = Date()
 
         switch mode {
         case .transient:
-            guard let row = AnimationRow(rawValue: evt.row) else { return }
+            guard let raw = evt.row, let row = AnimationRow(rawValue: raw) else { return }
             let cycleMs = evt.ttl.flatMap { $0 > 0 ? $0 : nil } ?? row.cycleDurationMs
             transientUntil = Date().addingTimeInterval(TimeInterval(cycleMs) / 1000.0)
             setRow(row)
 
         case .sticky:
-            guard let row = AnimationRow(rawValue: evt.row) else { return }
+            guard let raw = evt.row, let row = AnimationRow(rawValue: raw) else { return }
             stickyRow = row
             transientUntil = nil
             if let ttl = evt.ttl, ttl > 0 {

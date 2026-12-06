@@ -6,9 +6,14 @@
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "PreToolUse":       [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "Notification":     [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "Stop":             [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "SubagentStop":     [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
+    "StopFailure": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
+    "MessageDisplay": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }],
     "PreCompact":       [{ "hooks": [{ "type": "command", "command": "HOOKS_DIR/clawdex-hook" }] }]
   },
 
